@@ -1,0 +1,78 @@
+name: Build Ender (Windows x64)
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows x64 (Win32 API)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Download Minecraft Ender Pearl texture & generate app .ico
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip pillow
+          python scripts/make_icon.py --download --png assets/ender_pearl.png --ico assets/ender.ico
+          Get-Item assets/ender_pearl.png, assets/ender.ico | Format-Table Name, Length
+
+      - name: Configure CMake (MSVC x64)
+        shell: pwsh
+        run: |
+          cmake -B build -A x64 -DENDER_BUILD_TESTS=ON
+
+      - name: Compile Ender.exe (Release)
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --parallel
+
+      - name: Run core NBT & Anvil unit tests
+        shell: pwsh
+        run: |
+          ctest --test-dir build -C Release --output-on-failure
+
+      - name: Package portable release archive
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item build/Release/Ender.exe dist/Ender.exe
+          Copy-Item assets/ender.ico dist/ender.ico
+          if (Test-Path README.md) { Copy-Item README.md dist/README.md }
+          Compress-Archive -Path dist/* -DestinationPath Ender-Windows-x64.zip -Force
+          Get-Item dist/Ender.exe, Ender-Windows-x64.zip | Format-Table Name, Length
+
+      - name: Upload Ender.exe & zip build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Ender-Windows-x64
+          path: |
+            dist/Ender.exe
+            Ender-Windows-x64.zip
+          if-no-files-found: error
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          gh release create "$tag" dist/Ender.exe Ender-Windows-x64.zip `
+            --title "Ender $tag" `
+            --generate-notes
